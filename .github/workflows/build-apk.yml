@@ -69,6 +69,28 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Download and package mGBA Libretro core (ARM64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          core_dir="app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$core_dir"
+          tmp_dir="$(mktemp -d)"
+          curl --fail --location --retry 3 \
+            "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/mgba_libretro_android.so.zip" \
+            --output "$tmp_dir/mgba.zip"
+          unzip -q "$tmp_dir/mgba.zip" -d "$tmp_dir/unpacked"
+          core_source="$(find "$tmp_dir/unpacked" -type f -name 'mgba_libretro_android.so' -print -quit)"
+          if [[ -z "$core_source" ]]; then
+            echo "::error::The mGBA Android ARM64 core was not found in the official Libretro archive."
+            unzip -l "$tmp_dir/mgba.zip"
+            exit 1
+          fi
+          install -m 0644 "$core_source" "$core_dir/libmgba_libretro_android.so"
+          file "$core_dir/libmgba_libretro_android.so"
+          test -s "$core_dir/libmgba_libretro_android.so"
+          rm -rf "$tmp_dir"
+
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
 
