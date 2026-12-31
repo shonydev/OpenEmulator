@@ -1,59 +1,28 @@
-name: Build Android APK
+name: Android APK
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
-      - "OpenEmulator-main.zip"
-      - ".github/workflows/build-apk.yml"
       - "app/**"
+      - "gradle/**"
       - "*.gradle.kts"
       - "gradle.properties"
+      - ".github/workflows/build-apk.yml"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  prepare-and-build:
+  build:
+    name: Build debug APK
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Extract project into repository root
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -f "OpenEmulator-main.zip" ]]; then
-            temp_dir="$(mktemp -d)"
-            unzip -q "OpenEmulator-main.zip" -d "$temp_dir"
-            source_dir="$temp_dir/OpenEmulator-main"
-            if [[ ! -d "$source_dir" ]]; then
-              echo "::error::The ZIP does not contain the expected OpenEmulator-main directory."
-              exit 1
-            fi
-            rsync -a "$source_dir/" ./
-            rm -f "OpenEmulator-main.zip"
-            rm -rf "$temp_dir"
-
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -A
-            # This ZIP also contains a second workflow. The connected GitHub App
-            # cannot push workflow-file changes, so leave that protected file out
-            # of this automated extraction commit while keeping the app buildable.
-            git reset -q -- .github/workflows/android.yml || true
-            if ! git diff --cached --quiet; then
-              git commit -m "Extract Android project into repository root"
-              git push origin "HEAD:main"
-            fi
-          fi
-
-      - name: Set up JDK 17
+      - name: Set up JDK
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -69,45 +38,42 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Download and package mGBA Libretro core (ARM64)
+      - name: Download mGBA core (ARM64)
         shell: bash
         run: |
           set -euo pipefail
           core_dir="app/src/main/jniLibs/arm64-v8a"
-          mkdir -p "$core_dir"
           tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          mkdir -p "$core_dir"
+
           curl --fail --location --retry 3 \
             "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/mgba_libretro_android.so.zip" \
             --output "$tmp_dir/mgba.zip"
           unzip -q "$tmp_dir/mgba.zip" -d "$tmp_dir/unpacked"
+
           core_source="$(find "$tmp_dir/unpacked" -type f -name 'mgba_libretro_android.so' -print -quit)"
           if [[ -z "$core_source" ]]; then
-            echo "::error::The mGBA Android ARM64 core was not found in the official Libretro archive."
+            echo "::error::mGBA ARM64 core not found in the Libretro archive."
             unzip -l "$tmp_dir/mgba.zip"
             exit 1
           fi
-          install -m 0644 "$core_source" "$core_dir/libmgba_libretro_android.so"
-          file "$core_dir/libmgba_libretro_android.so"
-          test -s "$core_dir/libmgba_libretro_android.so"
-          rm -rf "$tmp_dir"
 
-      - name: Build debug APK
+          install -m 0644 "$core_source" "$core_dir/libmgba_libretro_android.so"
+          test -s "$core_dir/libmgba_libretro_android.so"
+
+      - name: Build APK
         run: gradle --no-daemon assembleDebug
 
-      - name: Verify mGBA core is packaged in APK
+      - name: Verify mGBA core in APK
         shell: bash
         run: |
           set -euo pipefail
           apk="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$apk"
-          if ! unzip -l "$apk" | grep -q 'lib/arm64-v8a/libmgba_libretro_android.so'; then
-            echo "::error::The APK does not contain the mGBA ARM64 Libretro core."
-            unzip -l "$apk" | grep -E 'lib/|mgba' || true
-            exit 1
-          fi
-          echo "Verified: mGBA ARM64 core is included in $apk"
+          unzip -l "$apk" | grep -q 'lib/arm64-v8a/libmgba_libretro_android.so'
 
-      - name: Upload APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: OpenEmulator-debug-apk
